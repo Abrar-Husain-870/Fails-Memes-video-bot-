@@ -172,6 +172,7 @@ class RedditRSSProvider(BaseProvider):
         return posts
 
     def _parse_rss_json_content(self, items: List[dict], proxy_type: str) -> List[RedditPost]:
+        import html
         import html.parser
         import re
         
@@ -190,7 +191,7 @@ class RedditRSSProvider(BaseProvider):
                     src = attrs_dict.get("src", "")
                     if src:
                         self.images.append(src)
-                elif tag == "iframe":
+                elif tag in ("iframe", "video", "source"):
                     src = attrs_dict.get("src", "")
                     if src:
                         self.videos.append(src)
@@ -210,7 +211,7 @@ class RedditRSSProvider(BaseProvider):
                     post_id_val = post_id_val[3:]
                     
                 # 2. Title
-                title = item.get("title", "")
+                title = html.unescape(item.get("title", ""))
                 
                 # 3. Permalink
                 permalink = item.get("url", "") if proxy_type == "feed2json" else item.get("link", "")
@@ -224,8 +225,11 @@ class RedditRSSProvider(BaseProvider):
                 if author.startswith("/u/"):
                     author = author[3:]
                     
-                # 5. Content HTML
-                desc_html = item.get("content_html", "") if proxy_type == "feed2json" else (item.get("description", "") or item.get("content", ""))
+                # 5. Content HTML (rss2json puts video/media in 'content' while 'description' only has Comments link)
+                if proxy_type == "feed2json":
+                    desc_html = item.get("content_html", "")
+                else:
+                    desc_html = (item.get("content", "") or "") + "\n" + (item.get("description", "") or "")
                 
                 # 6. Extract selftext and media URLs
                 extractor = HTMLTextExtractor()
@@ -236,34 +240,57 @@ class RedditRSSProvider(BaseProvider):
                 # 7. Media URL extraction
                 media_url = ""
                 valid_media_extensions = ('.mp4', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp')
-                
-                # Check link hrefs first
-                for href in extractor.links:
-                    href_lower = href.lower().split("?")[0]
-                    if "v.redd.it" in href_lower:
-                        media_url = href
-                        break
-                    if ("i.redd.it" in href_lower or "i.imgur.com" in href_lower or "preview.redd.it" in href_lower):
-                        if any(href_lower.endswith(ext) for ext in valid_media_extensions):
-                            media_url = href.split("?")[0]
+
+                # Check enclosure first (rss2json provides direct packaged-media.redd.it video links here)
+                enclosure = item.get("enclosure")
+                if isinstance(enclosure, dict):
+                    enc_link = enclosure.get("link", "")
+                    if enc_link and any(d in enc_link.lower() for d in ("packaged-media.redd.it", "v.redd.it", "i.redd.it", "i.imgur.com")):
+                        media_url = html.unescape(enc_link)
+
+                # Check <video>/<source> tags extracted from HTML
+                if not media_url:
+                    for vsrc in extractor.videos:
+                        vsrc_lower = vsrc.lower().split("?")[0]
+                        if "packaged-media.redd.it" in vsrc_lower or "v.redd.it" in vsrc_lower or vsrc_lower.endswith(('.mp4', '.webm')):
+                            media_url = html.unescape(vsrc)
                             break
+                
+                # Check link hrefs
+                if not media_url:
+                    for href in extractor.links:
+                        href_lower = href.lower().split("?")[0]
+                        if "v.redd.it" in href_lower or "packaged-media.redd.it" in href_lower:
+                            media_url = html.unescape(href)
+                            break
+                        if ("i.redd.it" in href_lower or "i.imgur.com" in href_lower or "preview.redd.it" in href_lower):
+                            if any(href_lower.endswith(ext) for ext in valid_media_extensions):
+                                media_url = href.split("?")[0]
+                                break
                             
                 # Fallback: regex scan
                 if not media_url and desc_html:
-                    vredd_patterns = re.findall(
-                        r'https?://v\.redd\.it/[a-zA-Z0-9]+',
+                    packaged_patterns = re.findall(
+                        r'https?://packaged-media\.redd\.it/[^\s"<>]+',
                         desc_html
                     )
-                    if vredd_patterns:
-                        media_url = vredd_patterns[0]
+                    if packaged_patterns:
+                        media_url = html.unescape(packaged_patterns[0])
                     else:
-                        direct_patterns = re.findall(
-                            r'https?://(?:i\.redd\.it|i\.imgur\.com|preview\.redd\.it)/[^\s"<>?]+?(?:\.mp4|\.webm|\.gif|\.png|\.jpg|\.jpeg|\.webp)',
-                            desc_html,
-                            re.IGNORECASE
+                        vredd_patterns = re.findall(
+                            r'https?://v\.redd\.it/[a-zA-Z0-9]+',
+                            desc_html
                         )
-                        if direct_patterns:
-                            media_url = direct_patterns[0]
+                        if vredd_patterns:
+                            media_url = vredd_patterns[0]
+                        else:
+                            direct_patterns = re.findall(
+                                r'https?://(?:i\.redd\.it|i\.imgur\.com|preview\.redd\.it)/[^\s"<>?]+?(?:\.mp4|\.webm|\.gif|\.png|\.jpg|\.jpeg|\.webp)',
+                                desc_html,
+                                re.IGNORECASE
+                            )
+                            if direct_patterns:
+                                media_url = direct_patterns[0]
                         
                 if not media_url:
                     continue

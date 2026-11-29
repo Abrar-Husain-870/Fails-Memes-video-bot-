@@ -64,17 +64,21 @@ def _get_redlib_instances(exclude_anubis: bool = False) -> List[str]:
             "https://redlib.private.coffee",
             "https://redlib.perennialte.ch",
         ]
-        # Exclude instances known to stall or hang connections
-        blocked = ["reddit.jeremyh.xyz", "safereddit.com", "redlib.nadeko.net", "redlib.freedit.eu"]
+        # Exclude instances known to stall, hang, or be permanently down
+        blocked = [
+            "reddit.jeremyh.xyz", "safereddit.com", "redlib.nadeko.net",
+            "redlib.freedit.eu", "redlib.perennialte.ch", "redlib.private.coffee",
+            "redlib.slipfox.xyz"
+        ]
         filtered = [inst for inst in instances if not any(b in inst for b in blocked)]
         
         for fb in fallbacks:
-            if fb not in filtered:
+            if fb not in filtered and not any(b in fb for b in blocked):
                 filtered.append(fb)
                 
-        # Put preferred reliable instances first
-        preferred = ["https://redlib.reallyaweso.me", "https://redlib.zanity.net"]
-        filtered.sort(key=lambda x: 0 if any(p in x for p in preferred) else 1)
+        # Put preferred reliable instances first (zanity.net is fast and unblocked)
+        preferred = ["https://redlib.zanity.net", "https://redlib.reallyaweso.me"]
+        filtered.sort(key=lambda x: 0 if "redlib.zanity.net" in x else (1 if "redlib.reallyaweso.me" in x else 2))
 
         _cached_redlib_instances = filtered
         logger.info(f"Loaded {len(_cached_redlib_instances)} Redlib proxy instances.")
@@ -395,20 +399,21 @@ def _fetch_with_rss(subreddit: str, sort: str = "best") -> List[dict]:
                         "is_rss": True
                     })
             elif name == "rss2json":
+                import html as _html
                 items = data.get("items", [])
                 for item in items:
                     post_id_val = item.get("guid", "")
                     if post_id_val.startswith("t3_"):
                         post_id_val = post_id_val[3:]
                         
-                    title = item.get("title", "")
+                    title = _html.unescape(item.get("title", ""))
                     permalink = item.get("link", "")
                     
                     author = item.get("author", "[deleted]")
                     if author.startswith("/u/"):
                         author = author[3:]
                         
-                    html_content = item.get("description", "") or item.get("content", "")
+                    html_content = (item.get("content", "") or "") + "\n" + (item.get("description", "") or "")
                     
                     extractor = HTMLTextExtractor()
                     extractor.feed(html_content)
@@ -416,32 +421,46 @@ def _fetch_with_rss(subreddit: str, sort: str = "best") -> List[dict]:
                     
                     image_url = ""
                     valid_media_extensions = ('.mp4', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp')
+
+                    enclosure = item.get("enclosure")
+                    if isinstance(enclosure, dict):
+                        enc_link = enclosure.get("link", "")
+                        if enc_link and any(d in enc_link.lower() for d in ("packaged-media.redd.it", "v.redd.it", "i.redd.it", "i.imgur.com")):
+                            image_url = _html.unescape(enc_link)
                     
-                    for href in extractor.link_hrefs:
-                        href_lower = href.lower().split("?")[0]
-                        if "v.redd.it" in href_lower:
-                            image_url = href
-                            break
-                        if ("i.redd.it" in href_lower or "i.imgur.com" in href_lower or "preview.redd.it" in href_lower):
-                            if any(href_lower.endswith(ext) for ext in valid_media_extensions):
-                                image_url = href.split("?")[0]
+                    if not image_url:
+                        for href in extractor.link_hrefs:
+                            href_lower = href.lower().split("?")[0]
+                            if "v.redd.it" in href_lower or "packaged-media.redd.it" in href_lower:
+                                image_url = _html.unescape(href)
                                 break
+                            if ("i.redd.it" in href_lower or "i.imgur.com" in href_lower or "preview.redd.it" in href_lower):
+                                if any(href_lower.endswith(ext) for ext in valid_media_extensions):
+                                    image_url = href.split("?")[0]
+                                    break
                                 
                     if not image_url:
-                        vredd_patterns = _re.findall(
-                            r'https?://v\.redd\.it/[a-zA-Z0-9]+',
+                        packaged_patterns = _re.findall(
+                            r'https?://packaged-media\.redd\.it/[^\s"<>]+',
                             html_content
                         )
-                        if vredd_patterns:
-                            image_url = vredd_patterns[0]
+                        if packaged_patterns:
+                            image_url = _html.unescape(packaged_patterns[0])
                         else:
-                            direct_patterns = _re.findall(
-                                r'https?://(?:i\.redd\.it|i\.imgur\.com|preview\.redd\.it)/[^\s"<>?]+?(?:\.mp4|\.webm|\.gif|\.png|\.jpg|\.jpeg|\.webp)',
-                                html_content,
-                                _re.IGNORECASE
+                            vredd_patterns = _re.findall(
+                                r'https?://v\.redd\.it/[a-zA-Z0-9]+',
+                                html_content
                             )
-                            if direct_patterns:
-                                image_url = direct_patterns[0]
+                            if vredd_patterns:
+                                image_url = vredd_patterns[0]
+                            else:
+                                direct_patterns = _re.findall(
+                                    r'https?://(?:i\.redd\.it|i\.imgur\.com|preview\.redd\.it)/[^\s"<>?]+?(?:\.mp4|\.webm|\.gif|\.png|\.jpg|\.jpeg|\.webp)',
+                                    html_content,
+                                    _re.IGNORECASE
+                                )
+                                if direct_patterns:
+                                    image_url = direct_patterns[0]
                             
                     if not image_url:
                         continue
@@ -557,15 +576,18 @@ def _fetch_with_redlib(subreddit: str, sort: str = "best") -> List[dict]:
                     except ValueError:
                         num_comments = 100
                 
-                # Extract Media Link (Video sources)
+                # Extract Media Link (Video sources: supports both Redlib /packaged/ <video> and legacy /vid/ <source>)
+                import html as _html
                 media_url = ""
-                video_match = re.search(r'<source src="(/vid/[^"]+)" type="video/mp4"', block)
+                video_match = re.search(r'<video[^>]+src="(/(?:packaged|vid)/[^"]+)"', block)
+                if not video_match:
+                    video_match = re.search(r'<source[^>]+src="(/(?:packaged|vid)/[^"]+)"', block)
                 if video_match:
-                    media_url = instance + video_match.group(1)
+                    media_url = instance + _html.unescape(video_match.group(1))
                 else:
                     image_match = re.search(r'<a class="post_media_lightbox" href="([^"]+)"', block)
                     if image_match:
-                        media_url = image_match.group(1)
+                        media_url = _html.unescape(image_match.group(1))
                         if media_url.startswith("/"):
                             media_url = instance + media_url
                             
@@ -591,6 +613,8 @@ def _fetch_with_redlib(subreddit: str, sort: str = "best") -> List[dict]:
             if posts:
                 logger.info(f"Successfully scraped {len(posts)} posts from Redlib instance {instance}.")
                 return posts
+            else:
+                logger.warning(f"Redlib instance {instance} had {len(post_blocks)} post blocks but 0 extractable media posts. Trying next...")
         except Exception as e:
             logger.warning(f"Redlib fetch failed for instance {instance}: {e}")
             
@@ -755,11 +779,12 @@ def download_meme_video(url: str, post_id: Optional[str] = None) -> Path:
             pass
 
     is_vredd = "v.redd.it" in url.lower()
-    is_proxy = "/vid/" in url.lower() or "safereddit.com" in url.lower() or "redlib" in url.lower()
+    is_direct_packaged = "/packaged/" in url.lower() or "packaged-media.redd.it" in url.lower()
+    is_proxy = ("/vid/" in url.lower() or "safereddit.com" in url.lower() or "redlib" in url.lower()) and not is_direct_packaged
 
-    # ── STRATEGY 1: Direct HTTP download for direct files (images, gifs, direct mp4/webm) ──
+    # ── STRATEGY 1: Direct HTTP download for direct files (images, gifs, direct mp4/webm, packaged-media) ──
     is_image_or_gif = ext in (".gif", ".png", ".jpg", ".webp")
-    is_direct_video = ext in (".mp4", ".webm")
+    is_direct_video = ext in (".mp4", ".webm") or is_direct_packaged
     if (is_image_or_gif or is_direct_video) and not is_vredd and not is_proxy:
         logger.info(f"Direct media file detected. Attempting direct HTTP download: {url}")
         try:

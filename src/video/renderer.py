@@ -160,7 +160,7 @@ def _get_video_dimensions(path: Path) -> Tuple[int, int]:
 
 
 def _has_audio(path: Path) -> bool:
-    """Check if the video file contains an audio stream using ffprobe."""
+    """Check if the video file contains a non-silent audio stream using ffprobe + volumedetect."""
     cmd = [
         "ffprobe", "-v", "error",
         "-select_streams", "a",
@@ -170,7 +170,26 @@ def _has_audio(path: Path) -> bool:
     ]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=FFPROBE_TIMEOUT)
-        return "audio" in r.stdout.lower()
+        if "audio" not in r.stdout.lower():
+            return False
+
+        # Verify the audio stream isn't completely silent/muted (e.g. dummy blank AAC track)
+        vol_cmd = [
+            "ffmpeg", "-v", "info",
+            "-i", str(path),
+            "-t", "15",
+            "-af", "volumedetect",
+            "-vn", "-f", "null", "-"
+        ]
+        vr = subprocess.run(vol_cmd, capture_output=True, text=True, timeout=FFPROBE_TIMEOUT)
+        import re
+        max_vol_match = re.search(r"max_volume:\s*(-?[\d.]+|-\s*inf)\s*dB", vr.stderr, re.IGNORECASE)
+        if max_vol_match:
+            val_str = max_vol_match.group(1).replace(" ", "").lower()
+            if val_str == "-inf" or float(val_str) < -65.0:
+                logger.info(f"Audio stream detected in {path.name} is silent (max_volume={val_str} dB). Treating as no audio.")
+                return False
+        return True
     except Exception:
         return False
 

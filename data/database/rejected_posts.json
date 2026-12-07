@@ -62,5 +62,13 @@
     "detection_category": "Dangerous challenges, Graphic violence",
     "reason": "The content describes a person jumping from a building with a parachute. This falls under 'Dangerous challenges' as it involves high-risk stunts that could result in severe injury or death. Additionally, if the video shows the jump or a crash, it may constitute 'Graphic violence' or 'Suicide or self-harm' depending on the context (intentional vs. stunt). Automated publishing is unsafe without human review to verify the nature of the act and the outcome.",
     "timestamp": "2026-11-21T21:10:25Z"
+  },
+  {
+    "reddit_id": "1y9a1cz",
+    "subreddit": "Whatcouldgowrong",
+    "risk_score": "High Risk",
+    "detection_category": "Dangerous challenges, Graphic violence",
+    "reason": "The content describes a scenario where an individual jumps from a cliff without a parachute. This falls under 'Dangerous challenges' as it depicts or references an extremely hazardous activity that could result in severe injury or death. Additionally, the phrase 'forgot the parachute part' implies a fall from a significant height, which is likely to result in graphic violence or fatal injury, making it unsuitable for automated publishing without human review to verify the actual severity of the footage.",
+    "timestamp": "2026-12-07T13:59:40Z"
   }
 ]

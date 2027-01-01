@@ -8,6 +8,7 @@ Robust error handling ensures the pipeline completes even if APIs fail.
 from __future__ import annotations
 
 import argparse
+import os
 import random
 import sys
 import threading
@@ -343,6 +344,7 @@ def main() -> None:
             log_stage_error("Reddit Ingestion", error_msg, fatal=True)
             sys.exit(1)
 
+        bg_clip_to_increment = None
         if config.CURATOR_MODE:
             # Curator Mode Video Rendering
             log_stage_start("Video Rendering")
@@ -361,11 +363,6 @@ def main() -> None:
             except Exception as e:
                 log_stage_error("Video Rendering", e, fatal=True)
                 sys.exit(1)
-
-            # ── Step 7: Update Databases ─────────────────────────
-            log_stage_start("Database Update")
-            save_processed_id(post.id, post.subreddit)
-            log_stage_finish("Database Update")
         else:
             # ── Step 3: Background / Cat Clip Selection ──────────
             log_stage_start("Background Selection")
@@ -430,14 +427,10 @@ def main() -> None:
                 log_stage_error("Video Rendering", e, fatal=True)
                 sys.exit(1)
 
-            # ── Step 7: Update Databases ─────────────────────────
-            log_stage_start("Database Update")
-            save_processed_id(post.id, post.subreddit)
             if not is_cat_clip:
-                increment_background_usage(bg_clip.name)
-            log_stage_finish("Database Update")
+                bg_clip_to_increment = bg_clip.name
 
-        # ── Step 8: Upload YouTube Shorts ────────────────────
+        # ── Step 7: Upload YouTube Shorts ────────────────────
         video_id = ""
         if not args.no_upload:
             log_stage_start("YouTube Upload")
@@ -477,12 +470,24 @@ def main() -> None:
 
                 if video_id:
                     log_stage_finish("YouTube Upload", {"video_id": video_id})
+                    # Signal GitHub Actions that a real YouTube upload succeeded
+                    github_output = os.environ.get("GITHUB_OUTPUT")
+                    if github_output:
+                        with open(github_output, "a", encoding="utf-8") as gh_out:
+                            gh_out.write("video_uploaded=true\n")
                 else:
                     log_stage_error("YouTube Upload", "Upload failed", fatal=True)
                     sys.exit(1)
         else:
             log_stage_start("YouTube Upload")
             log_stage_finish("YouTube Upload", {"status": "skipped"})
+
+        # ── Step 8: Update Databases (only after upload succeeds or --no-upload) ──
+        log_stage_start("Database Update")
+        save_processed_id(post.id, post.subreddit)
+        if bg_clip_to_increment:
+            increment_background_usage(bg_clip_to_increment)
+        log_stage_finish("Database Update")
 
         # ── Step 9: Instagram Reels Guide ────────────────────
         print()
